@@ -1,6 +1,7 @@
 package sqlmock
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -115,17 +116,75 @@ func TestNew(t *testing.T) {
 		})
 	}
 
-	t.Run("panics_when_new_called_more_than_once", func(t *testing.T) {
-		// Act + Assert
-		assert.Panics(t, func() {
-			_, _, _ = New()
+	t.Run("allows_multiple_new_calls", func(t *testing.T) {
+		// Arrange
+		db1, mock1, err := New()
+		require.NoError(t, err)
+		require.NotNil(t, db1)
+		require.NotNil(t, mock1)
+		t.Cleanup(func() {
+			require.NoError(t, db1.Close())
 		})
+
+		db2, mock2, err := NewWithOptions(WithStrictTx())
+		require.NoError(t, err)
+		require.NotNil(t, db2)
+		require.NotNil(t, mock2)
+		require.True(t, mock2.strictTx)
+		t.Cleanup(func() {
+			require.NoError(t, db2.Close())
+		})
+
+		const query = "SELECT id FROM users WHERE id = ?"
+		mock1.ExpectQuery(query).
+			WithArgs(int64(1)).
+			WillReturnRows(NewRows([]string{"id"}).AddRows(int64(1)))
+
+		// Act
+		var id int64
+		err = db1.QueryRow(query, int64(1)).Scan(&id)
+
+		// Assert
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), id)
+		require.NoError(t, mock1.ExpectationsWereMet())
 	})
 
-	t.Run("panics_when_new_with_options_called_more_than_once", func(t *testing.T) {
-		// Act + Assert
-		assert.Panics(t, func() {
-			_, _, _ = NewWithOptions(WithStrictTx())
-		})
+	t.Run("supports_parallel_new_calls", func(t *testing.T) {
+		const workers = 8
+		var wg sync.WaitGroup
+		errCh := make(chan error, workers)
+
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+
+			go func() {
+				defer wg.Done()
+
+				db, mock, err := NewWithOptions(WithStrictTx())
+				if err != nil {
+					errCh <- err
+					return
+				}
+				defer db.Close()
+
+				if mock == nil {
+					errCh <- assert.AnError
+					return
+				}
+
+				if err := mock.ExpectationsWereMet(); err != nil {
+					errCh <- err
+					return
+				}
+			}()
+		}
+
+		wg.Wait()
+		close(errCh)
+
+		for err := range errCh {
+			require.NoError(t, err)
+		}
 	})
 }
