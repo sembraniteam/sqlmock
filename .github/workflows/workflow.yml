@@ -5,7 +5,7 @@ jobs:
   test:
     strategy:
       matrix:
-        version: ['1.23', '1.24', '1.25', 'stable']
+        version: ['1.25', 'stable']
         os: [ macos-latest, ubuntu-latest, windows-latest ]
     runs-on: ${{ matrix.os }}
     steps:
@@ -16,6 +16,9 @@ jobs:
 
       - name: Checkout Git from Repository
         uses: actions/checkout@v6.0.2
+
+      - name: Go mod download
+        run: go mod download
 
       - name: Run unit tests
         run: go test -v ./...
