@@ -59,44 +59,68 @@ func TestStmtNumInput(t *testing.T) {
 
 func TestStmtExec(t *testing.T) {
 	tests := []struct {
-		name      string
-		setup     func(m *Mock)
-		query     string
-		args      []driver.Value
-		wantCount int64
-		wantErr   bool
-		errSubstr string
+		name         string
+		strictTx     bool
+		setup        func(c *Conn, m *Mock)
+		query        string
+		args         []driver.Value
+		wantCount    int64
+		wantErr      bool
+		errSubstr    string
+		wantOpsAfter int
 	}{
 		{
 			name: "returns_result_for_matching_expectation",
-			setup: func(m *Mock) {
+			setup: func(c *Conn, m *Mock) {
+				c.txStarted = true
 				m.ExpectExec("UPDATE users SET active = ? WHERE id = ?").
 					WithArgs(true, int64(10)).
 					WillReturnResult(1)
 			},
-			query:     "UPDATE users SET active = ? WHERE id = ?",
-			args:      []driver.Value{true, int64(10)},
-			wantCount: 1,
-			wantErr:   false,
+			query:        "UPDATE users SET active = ? WHERE id = ?",
+			args:         []driver.Value{true, int64(10)},
+			wantCount:    1,
+			wantErr:      false,
+			wantOpsAfter: 0,
 		},
 		{
-			name:      "returns_error_for_unexpected_exec",
-			setup:     func(m *Mock) {},
-			query:     "DELETE FROM users WHERE id = ?",
-			args:      []driver.Value{int64(10)},
-			wantErr:   true,
-			errSubstr: "unexpected exec",
+			name:     "returns_error_without_active_transaction",
+			strictTx: true,
+			setup: func(c *Conn, m *Mock) {
+				m.ExpectExec("DELETE FROM users WHERE id = ?").WithArgs(int64(10))
+			},
+			query:        "DELETE FROM users WHERE id = ?",
+			args:         []driver.Value{int64(10)},
+			wantErr:      true,
+			errSubstr:    "exec without active transaction",
+			wantOpsAfter: 1,
+		},
+		{
+			name: "returns_error_when_no_expectation_remaining",
+			setup: func(c *Conn, m *Mock) {
+				c.txStarted = true
+			},
+			query:        "DELETE FROM users WHERE id = ?",
+			args:         []driver.Value{int64(10)},
+			wantErr:      true,
+			errSubstr:    "no expectation remaining",
+			wantOpsAfter: 0,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Arrange
-			mock := NewMock()
-			tt.setup(mock)
+			opts := []Option{}
+			if tt.strictTx {
+				opts = append(opts, WithStrictTx())
+			}
+			mock := NewMock(opts...)
+			conn := &Conn{mock: mock}
+			tt.setup(conn, mock)
 			stmt := &Stmt{
 				query: tt.query,
-				conn:  &Conn{mock: mock},
+				conn:  conn,
 			}
 
 			// Act
@@ -107,6 +131,7 @@ func TestStmtExec(t *testing.T) {
 				require.Error(t, err)
 				assert.Nil(t, result)
 				assert.Contains(t, err.Error(), tt.errSubstr)
+				assert.Len(t, mock.ops, tt.wantOpsAfter)
 				return
 			}
 
@@ -115,6 +140,7 @@ func TestStmtExec(t *testing.T) {
 			affected, err := result.RowsAffected()
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantCount, affected)
+			assert.Len(t, mock.ops, tt.wantOpsAfter)
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
@@ -122,44 +148,68 @@ func TestStmtExec(t *testing.T) {
 
 func TestStmtQuery(t *testing.T) {
 	tests := []struct {
-		name      string
-		setup     func(m *Mock)
-		query     string
-		args      []driver.Value
-		wantRow   []driver.Value
-		wantErr   bool
-		errSubstr string
+		name         string
+		strictTx     bool
+		setup        func(c *Conn, m *Mock)
+		query        string
+		args         []driver.Value
+		wantRow      []driver.Value
+		wantErr      bool
+		errSubstr    string
+		wantOpsAfter int
 	}{
 		{
 			name: "returns_rows_for_matching_expectation",
-			setup: func(m *Mock) {
+			setup: func(c *Conn, m *Mock) {
+				c.txStarted = true
 				m.ExpectQuery("SELECT id, name FROM users WHERE id = ?").
 					WithArgs(int64(5)).
 					WillReturnRows(NewRows([]string{"id", "name"}).AddRows(int64(5), "bob"))
 			},
-			query:   "SELECT id, name FROM users WHERE id = ?",
-			args:    []driver.Value{int64(5)},
-			wantRow: []driver.Value{int64(5), "bob"},
-			wantErr: false,
+			query:        "SELECT id, name FROM users WHERE id = ?",
+			args:         []driver.Value{int64(5)},
+			wantRow:      []driver.Value{int64(5), "bob"},
+			wantErr:      false,
+			wantOpsAfter: 0,
 		},
 		{
-			name:      "returns_error_for_unexpected_query",
-			setup:     func(m *Mock) {},
-			query:     "SELECT id FROM users WHERE id = ?",
-			args:      []driver.Value{int64(404)},
-			wantErr:   true,
-			errSubstr: "unexpected query",
+			name:     "returns_error_without_active_transaction",
+			strictTx: true,
+			setup: func(c *Conn, m *Mock) {
+				m.ExpectQuery("SELECT id FROM users WHERE id = ?").WithArgs(int64(404))
+			},
+			query:        "SELECT id FROM users WHERE id = ?",
+			args:         []driver.Value{int64(404)},
+			wantErr:      true,
+			errSubstr:    "query without active transaction",
+			wantOpsAfter: 1,
+		},
+		{
+			name: "returns_error_when_no_expectation_remaining",
+			setup: func(c *Conn, m *Mock) {
+				c.txStarted = true
+			},
+			query:        "SELECT id FROM users WHERE id = ?",
+			args:         []driver.Value{int64(404)},
+			wantErr:      true,
+			errSubstr:    "no expectation remaining",
+			wantOpsAfter: 0,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Arrange
-			mock := NewMock()
-			tt.setup(mock)
+			opts := []Option{}
+			if tt.strictTx {
+				opts = append(opts, WithStrictTx())
+			}
+			mock := NewMock(opts...)
+			conn := &Conn{mock: mock}
+			tt.setup(conn, mock)
 			stmt := &Stmt{
 				query: tt.query,
-				conn:  &Conn{mock: mock},
+				conn:  conn,
 			}
 
 			// Act
@@ -170,6 +220,7 @@ func TestStmtQuery(t *testing.T) {
 				require.Error(t, err)
 				assert.Nil(t, rows)
 				assert.Contains(t, err.Error(), tt.errSubstr)
+				assert.Len(t, mock.ops, tt.wantOpsAfter)
 				return
 			}
 
@@ -181,6 +232,7 @@ func TestStmtQuery(t *testing.T) {
 			assert.Equal(t, tt.wantRow, dest)
 			require.ErrorIs(t, rows.Next(dest), io.EOF)
 			require.NoError(t, rows.Close())
+			assert.Len(t, mock.ops, tt.wantOpsAfter)
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}

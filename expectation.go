@@ -2,118 +2,196 @@ package sqlmock
 
 import (
 	"database/sql/driver"
+	"errors"
 	"fmt"
 )
 
-// ExpectedQuery describes a query that should be executed and its response.
+// ExpectedQuery describes an expected query operation.
 type ExpectedQuery struct {
-	sql       string
-	args      []any
-	rows      *Rows
-	fulfilled bool
+	sql  string
+	args []any
+	rows *Rows
 }
 
-// ExpectQuery registers a query expectation and returns it for configuration.
+// ExpectQuery appends a query expectation to the mock queue.
 func (m *Mock) ExpectQuery(sql string) *ExpectedQuery {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	e := &ExpectedQuery{sql: sql}
-	m.queries = append(m.queries, e)
-
+	m.mu.Lock()
+	m.ops = append(m.ops, e)
+	m.mu.Unlock()
 	return e
 }
 
-// WithArgs sets the expected query arguments.
+// WithArgs sets expected arguments for the query expectation.
 func (e *ExpectedQuery) WithArgs(args ...any) *ExpectedQuery {
 	e.args = args
 	return e
 }
 
-// WillReturnRows sets the rows returned when the query expectation is matched.
+// WillReturnRows sets the rows returned when the query is matched.
 func (e *ExpectedQuery) WillReturnRows(r *Rows) {
 	e.rows = r
 }
 
-// ExpectedExec describes an exec statement that should be executed and its result.
-type ExpectedExec struct {
-	sql       string
-	args      []any
-	result    driver.Result
-	fulfilled bool
+func (e *ExpectedQuery) match(op runtimeOp) error {
+	if op.kind != "query" {
+		return fmt.Errorf("expected QUERY, got %s", op.kind)
+	}
+
+	if e.sql != op.sql {
+		return fmt.Errorf("query sql mismatch: %s", op.sql)
+	}
+
+	if !matchArgs(e.args, op.args) {
+		return errors.New("query args mismatch")
+	}
+
+	return nil
 }
 
-// ExpectExec registers an exec expectation and returns it for configuration.
-func (m *Mock) ExpectExec(sql string) *ExpectedExec {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+// ExpectedExec describes an expected exec operation.
+type ExpectedExec struct {
+	sql    string
+	args   []any
+	result driver.Result
+	err    error
+}
 
-	e := &ExpectedExec{sql: sql}
-	m.execs = append(m.execs, e)
+// ExpectExec appends an exec expectation to the mock queue.
+//
+// By default, an exec expectation returns RowsAffected(1) unless overridden.
+func (m *Mock) ExpectExec(sql string) *ExpectedExec {
+	e := &ExpectedExec{
+		sql:    sql,
+		result: driver.RowsAffected(1),
+	}
+
+	m.mu.Lock()
+	m.ops = append(m.ops, e)
+	m.mu.Unlock()
 	return e
 }
 
-// WithArgs sets the expected exec arguments.
+// WithArgs sets expected arguments for the exec expectation.
 func (e *ExpectedExec) WithArgs(args ...any) *ExpectedExec {
 	e.args = args
 	return e
 }
 
-// WillReturnResult configures the rows-affected result for the exec expectation.
+// WillReturnResult sets the rows-affected result returned by the exec.
 func (e *ExpectedExec) WillReturnResult(affected int64) {
 	e.result = driver.RowsAffected(affected)
 }
 
-// matchQuery finds the next unfulfilled query expectation that matches input.
-func (m *Mock) matchQuery(sql string, args []any) (*ExpectedQuery, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	for _, e := range m.queries {
-		if e.fulfilled {
-			continue
-		}
-		if e.sql == sql && matchArgs(e.args, args) {
-			e.fulfilled = true
-			return e, nil
-		}
-	}
-
-	return nil, fmt.Errorf("unexpected query: %s args=%v", sql, args)
+// WillReturnError configures the error returned by the exec expectation.
+func (e *ExpectedExec) WillReturnError(err error) {
+	e.err = err
 }
 
-// matchExec finds the next unfulfilled exec expectation that matches input.
-func (m *Mock) matchExec(sql string, args []any) (*ExpectedExec, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	for _, e := range m.execs {
-		if e.fulfilled {
-			continue
-		}
-		if e.sql == sql && matchArgs(e.args, args) {
-			e.fulfilled = true
-			return e, nil
-		}
+func (e *ExpectedExec) match(op runtimeOp) error {
+	if op.kind != "exec" {
+		return fmt.Errorf("expected EXEC, got %s", op.kind)
 	}
 
-	return nil, fmt.Errorf("unexpected exec: %s args=%v", sql, args)
+	if e.sql != op.sql {
+		return fmt.Errorf("exec sql mismatch: %s", op.sql)
+	}
+
+	if !matchArgs(e.args, op.args) {
+		return errors.New("exec args mismatch")
+	}
+
+	return e.err
 }
 
-// ExpectationsWereMet verifies that all registered expectations were fulfilled.
+// ExpectedBegin describes an expected begin-transaction operation.
+type ExpectedBegin struct {
+	err error
+}
+
+// ExpectBegin appends a begin-transaction expectation to the mock queue.
+func (m *Mock) ExpectBegin() *ExpectedBegin {
+	e := &ExpectedBegin{}
+	m.mu.Lock()
+	m.ops = append(m.ops, e)
+	m.mu.Unlock()
+	return e
+}
+
+// WillReturnError configures the error returned when begin is matched.
+func (e *ExpectedBegin) WillReturnError(err error) {
+	e.err = err
+}
+
+func (e *ExpectedBegin) match(op runtimeOp) error {
+	if op.kind != "begin" {
+		return fmt.Errorf("expected BEGIN, got %s", op.kind)
+	}
+
+	return e.err
+}
+
+// ExpectedCommit describes an expected commit operation.
+type ExpectedCommit struct {
+	err error
+}
+
+// ExpectCommit appends a commit expectation to the mock queue.
+func (m *Mock) ExpectCommit() *ExpectedCommit {
+	e := &ExpectedCommit{}
+	m.mu.Lock()
+	m.ops = append(m.ops, e)
+	m.mu.Unlock()
+	return e
+}
+
+// WillReturnError configures the error returned when commit is matched.
+func (e *ExpectedCommit) WillReturnError(err error) {
+	e.err = err
+}
+
+func (e *ExpectedCommit) match(op runtimeOp) error {
+	if op.kind != "commit" {
+		return fmt.Errorf("expected COMMIT, got %s", op.kind)
+	}
+
+	return e.err
+}
+
+// ExpectedRollback describes an expected rollback operation.
+type ExpectedRollback struct {
+	err error
+}
+
+// ExpectRollback appends a rollback expectation to the mock queue.
+func (m *Mock) ExpectRollback() *ExpectedRollback {
+	e := &ExpectedRollback{}
+	m.mu.Lock()
+	m.ops = append(m.ops, e)
+	m.mu.Unlock()
+	return e
+}
+
+// WillReturnError configures the error returned when rollback is matched.
+func (e *ExpectedRollback) WillReturnError(err error) {
+	e.err = err
+}
+
+func (e *ExpectedRollback) match(op runtimeOp) error {
+	if op.kind != "rollback" {
+		return fmt.Errorf("expected ROLLBACK, got %s", op.kind)
+	}
+
+	return e.err
+}
+
+// ExpectationsWereMet reports whether all queued expectations were consumed.
 func (m *Mock) ExpectationsWereMet() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	for _, q := range m.queries {
-		if !q.fulfilled {
-			return fmt.Errorf("unfulfilled query: %s", q.sql)
-		}
-	}
-	for _, e := range m.execs {
-		if !e.fulfilled {
-			return fmt.Errorf("unfulfilled exec: %s", e.sql)
-		}
+	if len(m.ops) > 0 {
+		return fmt.Errorf("not all expectations were met (%d remaining)", len(m.ops))
 	}
 
 	return nil

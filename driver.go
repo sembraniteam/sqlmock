@@ -9,5 +9,7 @@ type Driver struct {
 
 // Open returns a connection that shares the driver's mock state.
 func (d *Driver) Open(name string) (driver.Conn, error) {
-	return &Conn{mock: d.mock}, nil
+	return &Conn{
+		mock: d.mock,
+	}, nil
 }

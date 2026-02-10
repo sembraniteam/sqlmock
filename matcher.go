@@ -16,6 +16,10 @@ type anyArgOf struct {
 	typ reflect.Type
 }
 
+// AnyArgOf returns a wildcard matcher that accepts values of type T.
+//
+// AnyArgOf[any]() is not supported because it cannot derive a concrete type;
+// use AnyArg() for unconstrained wildcard matching.
 func AnyArgOf[T any]() any {
 	var zero T
 	typ := reflect.TypeOf(zero)
